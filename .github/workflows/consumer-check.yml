@@ -121,7 +121,7 @@ jobs:
         working-directory: consumer
         run: |
           set -euo pipefail
-          pnpm add --save-exact --no-frozen-lockfile "$OPENSITESTACK_TARBALL"
+          pnpm add --save-exact "$OPENSITESTACK_TARBALL"
           printf 'Consumer `%s` with `%s` on Node `%s`, pnpm `%s`\n' \
             "$(git rev-parse HEAD)" "$(basename "$OPENSITESTACK_TARBALL")" \
             "$(node --version)" "$(pnpm --version)" >> "$GITHUB_STEP_SUMMARY"
