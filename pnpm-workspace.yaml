@@ -23,6 +23,8 @@ overrides:
   "zod@4": 4.6.7
   # Upgrade the complete vendor browser graph; do not force Zod 4 into BiDi 14.
   "lighthouse>puppeteer-core": 25.16.0
+  "lighthouse>ws": 7.5.14
+  "puppeteer-core>ws": 8.23.1
   "@lhci/cli>proxy-agent": 8.0.1
   # Use the launcher already resolved by Lighthouse, which removes rimraf 3 and glob 7.
   "@lhci/cli>chrome-launcher": 1.2.2

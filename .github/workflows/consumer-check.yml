@@ -1,0 +1,164 @@
+name: Check OpenSiteStack consumer
+
+on:
+  workflow_call:
+    inputs:
+      always-check:
+        type: boolean
+        default: false
+      python-migration-tests:
+        type: boolean
+        default: false
+      release-candidate:
+        type: string
+        default: ''
+      release-sha256:
+        type: string
+        default: ''
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - name: Check out the public candidate
+        if: inputs.release-candidate == '' && inputs.release-sha256 == ''
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ITextremeDE/opensitestack
+          ref: main
+          fetch-depth: 0
+          path: candidate
+          persist-credentials: false
+
+      - name: Determine whether to test the candidate
+        if: inputs.release-candidate == '' && inputs.release-sha256 == ''
+        id: candidate
+        working-directory: candidate
+        env:
+          ALWAYS_CHECK: ${{ inputs.always-check }}
+        run: |
+          set -euo pipefail
+          release=$(git describe --tags --abbrev=0 --match 'v[0-9]*' || true)
+          if [[ "$ALWAYS_CHECK" != true && -n "$release" ]] &&
+             git diff --quiet "$release" HEAD -- packages/opensitestack package.json pnpm-lock.yaml pnpm-workspace.yaml tsconfig.base.json; then
+            echo 'check=false' >> "$GITHUB_OUTPUT"
+            echo "Package inputs match $release." >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo 'check=true' >> "$GITHUB_OUTPUT"
+            printf 'OpenSiteStack candidate `%s`\n' "$(git rev-parse HEAD)" >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Check out the consumer
+        if: steps.candidate.outputs.check == 'true' || inputs.release-candidate != '' || inputs.release-sha256 != ''
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: consumer
+          persist-credentials: false
+
+      - name: Set up pnpm
+        if: steps.candidate.outputs.check == 'true' || inputs.release-candidate != '' || inputs.release-sha256 != ''
+        uses: pnpm/action-setup@0977fd99725f1db4007ccb2928dbb4e90d06cc86 # v6.0.10
+        with:
+          package_json_file: consumer/package.json
+
+      - name: Set up the consumer's Node.js version
+        if: steps.candidate.outputs.check == 'true' || inputs.release-candidate != '' || inputs.release-sha256 != ''
+        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version-file: consumer/.nvmrc
+
+      - name: Build and pack the candidate
+        if: steps.candidate.outputs.check == 'true'
+        working-directory: candidate
+        run: |
+          set -euo pipefail
+          pnpm install --frozen-lockfile
+          pnpm build:package
+          output=$(mktemp -d "$RUNNER_TEMP/opensitestack.XXXXXX")
+          filename=$(pnpm --filter opensitestack exec npm pack --json --pack-destination "$output" | jq -er '.[0].filename')
+          tarball="$output/$filename"
+          checksum=$(sha256sum "$tarball" | cut -d ' ' -f 1)
+          printf 'Archive SHA-256 `%s`\n' "$checksum" >> "$GITHUB_STEP_SUMMARY"
+          printf 'OPENSITESTACK_TARBALL=%s\n' "$tarball" >> "$GITHUB_ENV"
+
+      - name: Download and verify the shared release archive
+        if: inputs.release-candidate != '' || inputs.release-sha256 != ''
+        env:
+          CANDIDATE_TAG: ${{ inputs.release-candidate }}
+          EXPECTED_SHA256: ${{ inputs.release-sha256 }}
+        run: |
+          set -euo pipefail
+          [[ "$CANDIDATE_TAG" =~ ^candidate-[0-9]+-[0-9]+$ ]]
+          [[ "$EXPECTED_SHA256" =~ ^[0-9a-f]{64}$ ]]
+          output=$(mktemp -d "$RUNNER_TEMP/opensitestack.XXXXXX")
+          tarball="$output/opensitestack-candidate.tgz"
+          curl --fail --silent --show-error --location --retry 3 --max-time 120 \
+            --proto '=https' --proto-redir '=https' \
+            --output "$tarball" \
+            "https://github.com/ITextremeDE/opensitestack/releases/download/$CANDIDATE_TAG/opensitestack-candidate.tgz"
+          printf '%s  %s\n' "$EXPECTED_SHA256" "$tarball" | sha256sum --check
+          printf 'Release candidate `%s`\n\nArchive SHA-256 `%s`\n' \
+            "$CANDIDATE_TAG" "$EXPECTED_SHA256" >> "$GITHUB_STEP_SUMMARY"
+          printf 'OPENSITESTACK_TARBALL=%s\n' "$tarball" >> "$GITHUB_ENV"
+
+      - name: Set up Python
+        if: env.OPENSITESTACK_TARBALL != '' && inputs.python-migration-tests
+        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
+        with:
+          python-version: '3.12'
+
+      - name: Install migration dependencies
+        if: env.OPENSITESTACK_TARBALL != '' && inputs.python-migration-tests
+        working-directory: consumer
+        run: python -m pip install -r scripts/requirements-inventory.txt
+
+      - name: Install the exact candidate archive
+        if: env.OPENSITESTACK_TARBALL != ''
+        working-directory: consumer
+        run: |
+          set -euo pipefail
+          pnpm add --save-exact --no-frozen-lockfile "$OPENSITESTACK_TARBALL"
+          printf 'Consumer `%s` with `%s` on Node `%s`, pnpm `%s`\n' \
+            "$(git rev-parse HEAD)" "$(basename "$OPENSITESTACK_TARBALL")" \
+            "$(node --version)" "$(pnpm --version)" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Install Chromium
+        if: env.OPENSITESTACK_TARBALL != ''
+        working-directory: consumer
+        run: pnpm exec playwright install --with-deps chromium
+
+      - name: Run the consumer's complete quality check
+        if: env.OPENSITESTACK_TARBALL != ''
+        working-directory: consumer
+        env:
+          PYTHON: python
+        run: pnpm check
+
+      - name: Audit the consumer with the candidate installed
+        if: env.OPENSITESTACK_TARBALL != ''
+        working-directory: consumer
+        run: pnpm audit --audit-level=low
+
+      - name: Record passing release checks
+        if: inputs.release-candidate != ''
+        working-directory: consumer
+        env:
+          CANDIDATE_TAG: ${{ inputs.release-candidate }}
+        run: |
+          set -euo pipefail
+          checksum=$(sha256sum "$OPENSITESTACK_TARBALL" | cut -d ' ' -f 1)
+          jq -n --arg candidate "$CANDIDATE_TAG" --arg sha256 "$checksum" \
+            --arg repository "$GITHUB_REPOSITORY" --arg commit "$(git rev-parse HEAD)" \
+            '{candidate: $candidate, sha256: $sha256, repository: $repository, commit: $commit}' \
+            > "$RUNNER_TEMP/opensitestack-release-proof.json"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: inputs.release-candidate != ''
+        with:
+          name: opensitestack-release-proof
+          path: ${{ runner.temp }}/opensitestack-release-proof.json
+          if-no-files-found: error

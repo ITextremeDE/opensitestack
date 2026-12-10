@@ -13,11 +13,23 @@ Install pnpm 11.21.0 explicitly if necessary; Node 26 does not bundle Corepack.
 The gate runs lint, unit tests, documentation-link validation, package and
 reference-application builds, type checks, the dependency audit, and a dry-run
 of the public tarball. Review the printed tarball contents before publishing.
+The regular Quality workflow also runs the full dependency audit on Node 24 and 26.
 
 Validate the packed tarball in the affected reference consumers before every
 publication. Install the tarball without committing its temporary package and
 lockfile changes. Each selected consumer must run its complete `pnpm check` and
 `pnpm audit --audit-level=low`.
+
+Each reference consumer runs a daily `OpenSiteStack candidate` workflow in its
+own repository. The shared `consumer-check.yml` workflow checks public `main`
+for changes to the package or its build inputs since the latest reachable
+version tag. When those inputs differ, it packs that revision, installs the
+archive in the consumer, and runs its quality check and audit. Manually
+dispatch the consumer workflow to test public `main` regardless of that diff.
+Nightly runs are compatibility checks. For release approval use the shared
+archive procedure below. The consumer workflow has read-only repository
+access and no deployment steps. Pin the reusable workflow to a reviewed
+OpenSiteStack commit in each consumer repository.
 
 Use this impact matrix as the minimum gate:
 
@@ -47,12 +59,26 @@ investigate any package without a recognized license before release.
 
 ## Publish
 
-1. Confirm versions, changelog date, clean release diff, and consumer evidence.
-2. Commit and push the validated source.
-3. Publish the exact inspected archive from `packages/opensitestack` with public
-   access. Download the registry archive and compare its integrity with the
-   tested candidate; a metadata response alone does not prove installability.
-4. Create the matching signed or annotated Git tag and GitHub release.
+1. Confirm versions, changelog date and clean release diff, then merge the
+   validated source. Run **Prepare OpenSiteStack release candidate** on `main`.
+   It packs one archive and attaches it to a GitHub prerelease marked as a
+   candidate. The workflow summary records the tag, source commit and SHA-256.
+2. In each of AVALweb, ITextreme and Jürgen Schadek/JARON, run **OpenSiteStack
+   candidate** on `main` with the same `release-candidate` and `release-sha256`
+   inputs. Each job downloads those bytes, verifies the SHA-256 before
+   installing, runs the complete consumer checks and saves its proof on success.
+3. Download `opensitestack-candidate.tgz` from that prerelease. Verify the three
+   successful consumer runs against the archive you intend to publish:
+
+   ```bash
+   bash scripts/verify-release-consumers.sh "$candidate_tag" \
+     ./opensitestack-candidate.tgz "$aval_run_id" "$itextreme_run_id" "$personal_run_id"
+   ```
+
+4. Publish that exact verified archive with `npm publish ./opensitestack-candidate.tgz --access public`.
+   Download the registry archive and compare its integrity with the tested
+   candidate. Create the matching signed or annotated version tag and GitHub
+   release for the source commit recorded by the candidate workflow.
 5. Install the exact registry version in each selected consumer and rerun its
    checks before deployment.
 
